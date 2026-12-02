@@ -161,11 +161,15 @@ class ZoneManager(QObject):
         if unknown:
             self.io.check(unknown, force_icon=True)
 
-    def _position(self, w: ZoneWidget, z: Zone, index: int) -> None:
+    def _position(self, w: ZoneWidget, z: Zone, index: int) -> tuple[int, int] | None:
+        """Put the box where it belongs; returns where it was if it had to be moved."""
         rects, prim = self._screen_rects()
         r = self.shown_rect(z, rects, prim) if z.has_position else self._default_rect(z.width, z.height, index, prim)
-        if (w.x(), w.y()) != (r.x, r.y):
+        was = (w.x(), w.y())
+        if was != (r.x, r.y):
             w.move(r.x, r.y)
+            return was
+        return None
 
     @staticmethod
     def shown_rect(z: Zone, rects: list[Rect], prim: Rect) -> Rect:
@@ -205,14 +209,19 @@ class ZoneManager(QObject):
                 return r
         return self._default_rect(width, height, len(self.zones), prim)
 
-    def reposition(self) -> None:
-        """Screens changed: keep every zone on a screen (the saved positions stay as they are)."""
+    def reposition(self) -> list[str]:
+        """Screens changed: keep every zone on a screen (the saved positions stay as they are).
+        Returns a line for each zone that was not where it belongs."""
+        moved = []
         for index, z in enumerate(self.zones):
             w = self.widgets.get(z.id)
             if w is not None:
-                self._position(w, z, index)
+                was = self._position(w, z, index)
+                if was is not None:
+                    moved.append(f"zone {z.id} from {was} to ({w.x()}, {w.y()})")
                 if not w.isVisible():
                     w.show()
+        return moved
 
     def set_edit_mode(self, on: bool) -> None:
         self._edit = on

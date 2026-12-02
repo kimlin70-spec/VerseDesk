@@ -719,3 +719,31 @@ def test_a_screen_change_writes_the_new_screens_to_the_log(qapp, home, embedded,
         assert "screens (" in line and "geometry=" in line and "(primary)" in line
     finally:
         shutdown(app)
+
+
+def test_a_second_look_after_a_screen_change_puts_boxes_back(qapp, home, embedded, caplog):
+    """Seen on the user's PC after sleep: only the external monitor for a few seconds, then the
+    laptop screen (200 %) again; Windows was still moving and rescaling windows when the screens
+    were reported, and two boxes stayed out of place. A second look puts them back."""
+    caplog.set_level(logging.INFO, logger="versedesk.app")
+    app, _ = make_app(qapp, home, embedded, at(8))
+    try:
+        from versedesk.zones import Zone
+
+        app.store.update(lambda s: s.zones.append(Zone(id="z1", name="Box", x=40, y=30)))
+        app.zones.sync_from_settings()
+        w = app.zones.widgets["z1"]
+        assert (w.x(), w.y()) == (40, 30)
+        app._on_screens_settled()
+        assert app._screen_recheck.isActive()
+        w.move(300, 200)  # Windows moved it meanwhile
+        app._screen_recheck.stop()
+        app._recheck_positions()
+        assert (w.x(), w.y()) == (40, 30)
+        line = next(r.getMessage() for r in caplog.records if "put back where they belong" in r.getMessage())
+        assert "zone z1 from (300, 200) to (40, 30)" in line
+        caplog.clear()
+        app._recheck_positions()  # nothing out of place: nothing logged
+        assert not any("put back" in r.getMessage() for r in caplog.records)
+    finally:
+        shutdown(app)

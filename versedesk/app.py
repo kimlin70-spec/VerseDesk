@@ -37,6 +37,7 @@ POLL_FILES_MS = 2000
 PREVIOUS_LIST_NAME = "verses.previous.json"  # the list as it was before the last editor session
 RETRY_SIG = (-1, -1)  # "read verses.json again at the next poll" (never a real signature, never None)
 SCREEN_DEBOUNCE_MS = 600
+SCREEN_RECHECK_MS = 4000  # second look after a screen change (Windows may still be moving windows)
 STRAY_CLICK_LOG_INTERVAL_S = 10.0
 DEFAULT_MARGIN_X = 40
 DEFAULT_MARGIN_Y = 40
@@ -177,6 +178,10 @@ class VerseDeskApp(QObject):
         self._screen_timer.setSingleShot(True)
         self._screen_timer.setInterval(SCREEN_DEBOUNCE_MS)
         self._screen_timer.timeout.connect(self._on_screens_settled)
+        self._screen_recheck = QTimer(self)
+        self._screen_recheck.setSingleShot(True)
+        self._screen_recheck.setInterval(SCREEN_RECHECK_MS)
+        self._screen_recheck.timeout.connect(self._recheck_positions)
         self._watched_screens: set[int] = set()
 
         for problem in load_result.warnings:
@@ -505,7 +510,8 @@ class VerseDeskApp(QObject):
         screens = sorted(QGuiApplication.screens(), key=lambda s: s is not primary)
         return [ScreenInfo(_to_rect(s.geometry()), float(s.devicePixelRatio())) for s in screens]
 
-    def _position_verse(self) -> None:
+    def _position_verse(self) -> tuple[int, int] | None:
+        """Put the verse where it belongs; returns where it was if it had to be moved."""
         w = self.verse_widget
         vs = self.store.settings.verse
         rects, prim = self._screen_rects()
@@ -513,8 +519,11 @@ class VerseDeskApp(QObject):
             placed = place_on_screens(Rect(vs.x, vs.y, w.width(), w.height()), rects, prim)
         else:
             placed = top_right(prim, w.width(), w.height(), DEFAULT_MARGIN_X, DEFAULT_MARGIN_Y)
-        if (placed.x, placed.y) != (w.x(), w.y()):
+        was = (w.x(), w.y())
+        if (placed.x, placed.y) != was:
             w.move(placed.x, placed.y)
+            return was
+        return None
 
     @safe
     def _on_stray_click(self, x: int, y: int) -> None:
@@ -578,6 +587,22 @@ class VerseDeskApp(QObject):
         self.zones.reposition()
         self.explorer.reposition()
         self.layer.request_sync()
+        # Windows itself moves windows between monitors (and rescales them for another DPI) a
+        # little after the screens are reported: e.g. after sleep, the laptop screen came back
+        # a few seconds after the external monitor and boxes were left out of place. Look again.
+        self._screen_recheck.start()
+
+    @safe
+    def _recheck_positions(self) -> None:
+        if self._quitting:
+            return
+        moved = self.zones.reposition()
+        was = self._position_verse()
+        if was is not None:
+            moved.append(f"verse from {was} to ({self.verse_widget.x()}, {self.verse_widget.y()})")
+        if moved:
+            log.info("after the screen change, put back where they belong: %s", "; ".join(moved))
+            self.layer.request_sync()
 
     @safe
     def _on_show_desktop_storm(self) -> None:
