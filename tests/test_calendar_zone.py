@@ -81,7 +81,7 @@ def _saved(tmp_path):
 
 def test_zone_kind_round_trips_and_old_files_stay_folder_zones():
     z, w = zone_from_dict({"id": "c1", "name": "캘린더", "kind": "calendar", "calendar_file": "C:\\Data\\위젯일정.json",
-                           "items": ["/x"]}, set(), 0)
+                           "items": ["C:\\x"]}, set(), 0)
     assert z.is_calendar and z.calendar_file == "C:\\Data\\위젯일정.json" and z.items == [] and not w
     d = zone_to_dict(z)
     assert d["kind"] == "calendar" and d["calendar_file"] == "C:\\Data\\위젯일정.json"
