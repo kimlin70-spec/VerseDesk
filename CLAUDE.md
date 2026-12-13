@@ -260,6 +260,24 @@
   - 수정: 화면 정리 4초 뒤 한 번 더 확인(`app._recheck_positions`, `SCREEN_RECHECK_MS`) → 벗어난 구역·말씀을 저장 위치로 되돌리고
     log에 "after the screen change, put back where they belong: zone … from (x, y) to (x, y)" 한 줄. 다시 생기면 이 줄로 확인.
 
+- [완료, 사용자 확인 대기] ⑧ 캘린더 구역 (같은 브랜치, 2026-12-13 다른 세션에서 전달된 요청)
+  - 요청: MailBackup\일정\위젯일정.json(`{generated_at, range_start, range_end, events:[{uid,title,start,end(ISO+시간대),all_day,location,mine}]}`)을
+    읽는 별도 캘린더 구역. 작은 월 달력(오늘 강조, 일정 있는 날 점) + 오늘·다가오는 일정, mine=true 진하게 / false 흐리게, 파일 바뀌면 자동 다시 읽기,
+    없거나 깨지면 조용히 표시, 오프라인, 읽기 전용(편집·추가 없음), 한국·마다가스카르 공휴일(선택). 결과는 이 세션에서 보고(보낸 세션에 답장 안 함).
+  - 구조: 구역의 한 종류. `Zone.kind = "calendar"` + `calendar_file`(종류 없는 예전 구역 = 폴더, 모르는 kind는 그대로 보존).
+    `ZoneManager`가 `CalendarWidget`(`ui/calendar_widget.py`, ZoneWidget 상속 → 위치·크기·접기·배치 편집·화면 변경 복원을 그대로 씀)을 만듦.
+    트레이 **새 캘린더 구역 추가…** → 파일 고르기(취소 = 안 만듦), 우클릭 [일정 파일 정하기…][이름 변경][구역 삭제(파일 그대로)]. 끌어다 놓기 받지 않음.
+  - 읽기: `calendar_data.py`(Qt 없음, 테스트) — 시간대 있는 시각은 PC 현지 시각(naive)으로, 없으면 현지로 간주. 종일은 적힌 날짜 그대로, end는
+    배타적(12-13~12-14 = 13일 하루). 자정에 끝나면 다음 날에 안 걸침. mine 없으면 내 일정. 못 읽는 항목은 건너뜀(skipped), 같은 일정 한 번만.
+    `calendar_io.py` 작업 스레드 "calendar-read": 2초마다 크기·수정 시각만 확인, 바뀌면 읽음(20MB 한도). 읽는 중에 바뀌었거나 잠겨 있으면 transient →
+    전에 읽은 게 있으면 무시하고 다음 폴링에 다시. 없음/깨짐은 상자 안 조용한 문구("일정 파일 없음"/"일정 파일을 읽을 수 없음"), 마지막으로 읽은 일정은 유지.
+    30초마다 `tick`(날짜·끝난 일정 수가 바뀔 때만 다시 그림, 날이 바뀌면 이번 달로).
+  - 공휴일: `versedesk/data/holidays.json`(12.7KB) = python-holidays 0.110이 계산한 KR(한국어)·MG(영어) 2025~2035, `tools/build_holidays.py`로 생성
+    (기억으로 쓰지 않음; 앱은 패키지 없이 표만 읽음). 2026 KR에 노동절·제헌절·지방선거일 포함(패키지 기준). 표에 없는 임시 공휴일은 안 나옴.
+  - CI `check_calendar`: 실제 파일(임시 MailBackup\일정\위젯일정.json, os.replace로 씀) → 창·스타일·바탕화면 위치, log "calendar file read: N events",
+    파일 바꾸면 다시 읽음, 깨짐 "unusable (JSON", 삭제 "missing", 앱 응답, 돌아오면 다시 읽음, 파일을 앱이 쓰지 않음, settings.json에 저장.
+  - README 3-4(사용법), 6-4(체크리스트), 8 "공휴일 표".
+
 ## 개발 메모 (다음 세션용)
 
 ### 구조와 원칙

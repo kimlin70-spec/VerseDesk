@@ -690,6 +690,100 @@ def check_zones(exe: Path, appdata: Path, report: Path) -> None:
         expect("zones: the app quits cleanly", code == 0, f"exit code {code}")
 
 
+# ----------------------------------------------------------------------------- calendar zone
+
+CAL_ID = "ci-cal"
+
+
+def check_calendar(exe: Path, appdata: Path, report: Path) -> None:
+    """캘린더 구역: the window, its styles, the schedule file read, re-read when it changes,
+    a broken / missing file shown quietly while the app keeps answering.  The file is never written."""
+    from datetime import datetime, timedelta
+
+    base = Path(os.environ.get("TEMP", str(report))) / "VerseDeskCI" / "MailBackup" / "일정"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    schedule = base / "위젯일정.json"
+    now = datetime.now().astimezone()
+
+    def write(events: list[dict], raw: str | None = None) -> None:
+        text = raw if raw is not None else json.dumps(
+            {"generated_at": now.isoformat(), "range_start": now.date().isoformat(),
+             "range_end": (now + timedelta(days=60)).date().isoformat(), "events": events}, ensure_ascii=False)
+        tmp = schedule.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, schedule)  # how a backup program usually writes it
+
+    def ev(title: str, hours: int, mine: bool) -> dict:
+        start = (now + timedelta(hours=hours)).replace(minute=0, second=0, microsecond=0)
+        return {"uid": title, "title": title, "start": start.isoformat(),
+                "end": (start + timedelta(hours=1)).isoformat(), "all_day": False, "location": "", "mine": mine}
+
+    write([ev("CI 내 일정", 1, True), ev("CI 참고 일정", 2, False)])
+    written = schedule.read_bytes()
+
+    settings_path = appdata / "settings.json"
+    data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+    zones_before = data.get("zones", [])
+    data["zones"] = [{"id": CAL_ID, "name": "CI 캘린더", "kind": "calendar", "calendar_file": str(schedule),
+                      "x": 60, "y": 60, "width": 300, "height": 440, "collapsed": False, "items": []}]
+    settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    log_path = appdata / "log.txt"
+
+    def log_lines() -> list[str]:
+        try:
+            return log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+
+    start_line = len(log_lines())
+
+    def logged(text: str, timeout: float = 15.0) -> bool:
+        return bool(wait_for(lambda: any(text in ln for ln in log_lines()[start_line:]), timeout))
+
+    proc = start_app(exe, appdata)
+    try:
+        cal = find_window(f"VerseDesk Calendar {CAL_ID}", 60)
+        if not expect("calendar: the calendar zone window appears", bool(cal)):
+            return
+        ex = api.ex_style(cal)
+        expect("calendar: tool window that never activates, takes clicks (not transparent)",
+               bool(ex & api.WS_EX_TOOLWINDOW) and bool(ex & api.WS_EX_NOACTIVATE) and not ex & api.WS_EX_TRANSPARENT,
+               flags_text(ex))
+        time.sleep(2)
+        expect("calendar: sits directly above the desktop", check_placement(cal, find_desktop_host())[0])
+        expect("calendar: the schedule file is read (2 events)", logged("calendar file read: 2 events"))
+        clear_area(cal)
+        print_crop("calendar-start", cal)
+
+        time.sleep(1.1)  # a different modification time
+        write([ev("CI 내 일정", 1, True), ev("CI 참고 일정", 2, False), ev("CI 새 일정", 26, True)])
+        written = schedule.read_bytes()
+        expect("calendar: a changed file is read again by itself (3 events)", logged("calendar file read: 3 events"))
+
+        time.sleep(1.1)
+        write([], raw="{ not json")
+        written = schedule.read_bytes()
+        expect("calendar: a broken file is noted quietly", logged("unusable (JSON"))
+        schedule.unlink()
+        expect("calendar: a missing file is noted quietly", logged(": missing"))
+        expect("calendar: the app keeps answering and the zone stays",
+               responds(cal) and bool(user32.IsWindowVisible(cal)))
+        print_crop("calendar-missing", cal)
+        write([ev("CI 돌아온 일정", 3, True)])
+        written = schedule.read_bytes()
+        expect("calendar: the file coming back is read again (1 event)", logged("calendar file read: 1 events"))
+        time.sleep(3)
+        expect("calendar: the schedule file is never written by VerseDesk", schedule.read_bytes() == written)
+    finally:
+        end_app(proc, appdata, "calendar: the app quits cleanly")
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        expect("calendar: settings.json keeps the calendar zone", any(
+            z.get("kind") == "calendar" and z.get("calendar_file") == str(schedule) for z in data.get("zones", [])))
+        data["zones"] = zones_before
+        settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 # ----------------------------------------------------------------------------- verse list editor
 
 EDITOR_TITLE = "VerseDesk 말씀 목록"
@@ -1734,6 +1828,9 @@ def run(exe: Path, report: Path) -> None:
 
     # 폴더 구역 (folder zones).
     check_zones(exe, appdata, report)
+
+    # 캘린더 구역 (calendar zone).
+    check_calendar(exe, appdata, report)
 
     # 말씀 목록 편집 (verse list editor).
     check_verse_editor(exe, appdata, report)

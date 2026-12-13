@@ -13,6 +13,12 @@ settings.json layout (a list under "zones"; every key optional):
         "width": 340, "height": 260, # size when expanded (logical pixels at 100% scaling)
         "collapsed": false,          # true = only the title bar is shown
         "items": ["C:\\\\Users\\\\Kim\\\\Documents\\\\보고서", "D:\\\\계획.xlsx"]
+      },
+      {
+        "id": "c5d6e7f8", "name": "캘린더",
+        "kind": "calendar",          # a calendar zone (see calendar_data.py); no "kind" = folders
+        "calendar_file": "C:\\\\...\\\\MailBackup\\\\일정\\\\위젯일정.json",  # read only
+        "x": 900, "y": 300, "width": 300, "height": 440, "collapsed": false, "items": []
       }
     ]
 
@@ -41,7 +47,13 @@ MIN_WIDTH = 160
 MIN_HEIGHT = 110
 MAX_SIZE = 4000
 
-ZONE_KEYS = ("id", "name", "x", "y", "width", "height", "collapsed", "items")
+ZONE_KEYS = ("id", "name", "x", "y", "width", "height", "collapsed", "items", "kind", "calendar_file")
+
+KIND_FOLDERS = "folders"
+KIND_CALENDAR = "calendar"
+DEFAULT_CALENDAR_NAME = "캘린더"
+CALENDAR_WIDTH = 300
+CALENDAR_HEIGHT = 440
 
 
 def _strip(path: str) -> str:
@@ -147,7 +159,13 @@ class Zone:
     height: int = DEFAULT_HEIGHT
     collapsed: bool = False
     items: list[str] = field(default_factory=list)
+    kind: str = KIND_FOLDERS
+    calendar_file: str | None = None  # calendar zones: the schedule file (only read, never written)
     extra: dict[str, Any] = field(default_factory=dict)  # unknown keys, kept for newer versions
+
+    @property
+    def is_calendar(self) -> bool:
+        return self.kind == KIND_CALENDAR
 
     @property
     def has_position(self) -> bool:
@@ -262,7 +280,19 @@ def zone_from_dict(data: Any, taken_ids: set[str], index: int) -> tuple[Zone | N
     if bad:
         warnings.append(f"{where}.items: {bad} entr{'y is' if bad == 1 else 'ies are'} not a full path; ignored")
     z.add_paths([p for p in items if isinstance(p, str)])
+    if data.get("kind") == KIND_CALENDAR:
+        z.kind = KIND_CALENDAR
+        z.items = []  # a calendar holds no folders or files
+        cf = data.get("calendar_file")
+        if cf is not None:
+            z.calendar_file = clean_path(cf) if isinstance(cf, str) else None
+            if z.calendar_file is None and not (isinstance(cf, str) and not cf.strip()):
+                warnings.append(f"{where}.calendar_file must be the full path of the schedule file")
+    elif "kind" in data and data["kind"] not in (KIND_FOLDERS, None):
+        warnings.append(f"{where}.kind must be \"folders\" or \"calendar\"; shown as a folder zone")
     z.extra = {k: copy.deepcopy(v) for k, v in data.items() if k not in ZONE_KEYS}
+    if not z.is_calendar and data.get("kind") not in (KIND_FOLDERS, None):
+        z.extra["kind"] = copy.deepcopy(data["kind"])  # kept as written (a newer version's kind)
     return z, warnings
 
 
@@ -295,6 +325,9 @@ def zone_to_dict(z: Zone) -> dict[str, Any]:
         "collapsed": z.collapsed,
         "items": list(z.items),
     }
+    if z.is_calendar:
+        out["kind"] = KIND_CALENDAR
+        out["calendar_file"] = z.calendar_file
     for k, v in z.extra.items():
         out.setdefault(k, copy.deepcopy(v))
     return out

@@ -55,5 +55,9 @@ def embedded_psalm_titles_path() -> Path:
     return PACKAGE_DIR / "data" / "psalm_titles.json"
 
 
+def holidays_path() -> Path:
+    return PACKAGE_DIR / "data" / "holidays.json"
+
+
 def asset_path(name: str) -> Path:
     return PACKAGE_DIR / "assets" / name

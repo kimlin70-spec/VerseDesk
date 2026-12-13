@@ -17,22 +17,52 @@ from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
+from versedesk import paths
+from versedesk.calendar_data import CalendarData, Holidays
+from versedesk.calendar_io import CalendarIO, Problem
 from versedesk.geometry import Rect, best_screen, clamp_into, place_on_screens
 from versedesk.settings import LoadResult, Settings, SettingsStore
 from versedesk.ui import dialogs
+from versedesk.ui.calendar_widget import (
+    STATUS_BROKEN,
+    STATUS_LOADING,
+    STATUS_MISSING,
+    STATUS_NO_PATH,
+    CalendarWidget,
+)
 from versedesk.ui.zone_widget import TITLE_H, ItemView, ZoneWidget
 from versedesk.zone_io import MISSING, ZoneIO
-from versedesk.zones import MAX_ITEMS, MAX_ZONES, AddResult, Zone, display_name, find_zone, new_zone_id, path_key
+from versedesk.zones import (
+    CALENDAR_HEIGHT,
+    CALENDAR_WIDTH,
+    DEFAULT_CALENDAR_NAME,
+    KIND_CALENDAR,
+    MAX_ITEMS,
+    MAX_ZONES,
+    AddResult,
+    Zone,
+    clean_path,
+    display_name,
+    find_zone,
+    new_zone_id,
+    path_key,
+)
 
 log = logging.getLogger("versedesk.zones")
 
 RECHECK_MS = 30_000  # how often to notice originals that were moved, deleted or came back
 CASCADE = 32
+CALENDAR_POLL_MS = 2000  # look for a changed schedule file (only its size and time, in the background)
+CALENDAR_TICK_MS = 30_000  # a new day, an event that has just ended
 
 NOTE_CREATED = (
     "구역은 바탕화면에 붙어 있어 열린 창 뒤에 생깁니다(창을 내리거나 Win+D). "
     "폴더나 파일을 이 상자로 끌어다 놓으면 등록됩니다(원본은 그대로). "
     "옮기기·크기 바꾸기는 트레이 메뉴 → '배치 편집 켜기'."
+)
+NOTE_CALENDAR = (
+    "일정 파일이 바뀌면 자동으로 다시 읽습니다(읽기 전용). 내 일정은 진하게, 참고 일정은 흐리게 보입니다. "
+    "옮기기·크기 바꾸기는 트레이 메뉴 → '배치 편집 켜기', 다른 파일은 제목줄 우클릭 → '일정 파일 정하기'."
 )
 
 
@@ -47,7 +77,9 @@ class ZoneManager(QObject):
         apply_reload: Callable[[LoadResult | None], None],
         io: ZoneIO | None = None,
         ask_name: Callable[..., str | None] = dialogs.ask_zone_name,
-        confirm_delete: Callable[[str, int], bool] = dialogs.confirm_delete_zone,
+        confirm_delete: Callable[..., bool] = dialogs.confirm_delete_zone,
+        ask_calendar_file: Callable[[str | None], str | None] = dialogs.choose_calendar_file,
+        calendar_io: CalendarIO | None = None,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -58,6 +90,7 @@ class ZoneManager(QObject):
         self._apply_reload = apply_reload
         self._ask_name = ask_name
         self._confirm_delete = confirm_delete
+        self._ask_calendar_file = ask_calendar_file
         self.io = io or ZoneIO(self)
         self.io.state_ready.connect(self._on_state)
         self.io.open_finished.connect(self._on_open_finished)
@@ -69,6 +102,17 @@ class ZoneManager(QObject):
         self._recheck = QTimer(self)
         self._recheck.setInterval(RECHECK_MS)
         self._recheck.timeout.connect(self._recheck_all)
+        # calendar zones
+        self.cal_io = calendar_io or CalendarIO(self)
+        self.cal_io.loaded.connect(self._on_calendar_loaded)
+        self._calendars: dict[str, tuple[CalendarData | None, str]] = {}  # path key -> last good data, status
+        self._holidays: Holidays | None = None
+        self._cal_poll = QTimer(self)
+        self._cal_poll.setInterval(CALENDAR_POLL_MS)
+        self._cal_poll.timeout.connect(self._poll_calendars)
+        self._cal_tick = QTimer(self)
+        self._cal_tick.setInterval(CALENDAR_TICK_MS)
+        self._cal_tick.timeout.connect(self._tick_calendars)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -77,10 +121,15 @@ class ZoneManager(QObject):
         self.io.start()
         self.sync_from_settings()
         self._recheck.start()
+        self._cal_poll.start()
+        self._cal_tick.start()
 
     def stop(self) -> None:
         self._recheck.stop()
+        self._cal_poll.stop()
+        self._cal_tick.stop()
         self.io.stop()
+        self.cal_io.stop()
         for w in self.widgets.values():
             w.hide()
 
@@ -95,7 +144,8 @@ class ZoneManager(QObject):
             return
         wanted = {z.id: z for z in self.zones}
         for zid in list(self.widgets):
-            if zid not in wanted:
+            # gone, or turned from a folder zone into a calendar (or back) in settings.json
+            if zid not in wanted or isinstance(self.widgets[zid], CalendarWidget) != wanted[zid].is_calendar:
                 self._destroy(zid)
         for index, z in enumerate(self.zones):
             w = self.widgets.get(z.id)
@@ -104,8 +154,14 @@ class ZoneManager(QObject):
             self._apply(w, z, index)
 
     def _create(self, z: Zone) -> ZoneWidget:
-        w = ZoneWidget(z.id, extra_flags=self.layer.extra_window_flags)
         zid = z.id
+        if z.is_calendar:
+            if self._holidays is None:
+                self._holidays = Holidays.load(paths.holidays_path())
+            w = CalendarWidget(zid, self._holidays, extra_flags=self.layer.extra_window_flags)
+            w.file_requested.connect(lambda zid=zid: self.choose_calendar_file(zid))
+        else:
+            w = ZoneWidget(zid, extra_flags=self.layer.extra_window_flags)
         w.open_requested.connect(lambda path, zid=zid: self.open_item(zid, path))
         w.remove_requested.connect(lambda path, zid=zid: self.remove_item(zid, path))
         w.rename_requested.connect(lambda zid=zid: self.rename_zone(zid))
@@ -117,7 +173,10 @@ class ZoneManager(QObject):
         w.set_edit_mode(self._edit)
         self.layer.attach(w, click_through=False)  # zones always take clicks and drops
         self.widgets[zid] = w
-        log.info("zone %s (%r) created with %d items", zid, z.name, len(z.items))
+        if z.is_calendar:
+            log.info("calendar zone %s (%r) created", zid, z.name)
+        else:
+            log.info("zone %s (%r) created with %d items", zid, z.name, len(z.items))
         return w
 
     def _destroy(self, zid: str) -> None:
@@ -144,6 +203,14 @@ class ZoneManager(QObject):
             w.deleteLater()
 
     def _apply(self, w: ZoneWidget, z: Zone, index: int) -> None:
+        if isinstance(w, CalendarWidget):
+            w.set_zone(z.name, [], z.collapsed, z.width, z.height)
+            self._apply_calendar(w, z)
+            self._position(w, z, index)
+            if not w.isVisible():
+                w.show()
+                self.layer.bring_to_front(w)
+            return
         views = []
         for p in z.items:
             v = ItemView(path=p, name=display_name(p))
@@ -253,6 +320,51 @@ class ZoneManager(QObject):
         log.info("zone %s (%r) added", z.id, name)
         self._notify(f"'{name}' 구역을 만들었습니다", NOTE_CREATED)
 
+    def add_calendar(self) -> None:
+        """Tray: 새 캘린더 구역 추가 — pick the schedule file, then a calendar box appears."""
+        if len(self.zones) >= MAX_ZONES:
+            self._notify("구역", f"구역은 {MAX_ZONES}개까지 만들 수 있습니다.", warning=True)
+            return
+        chosen = self._ask_calendar_file(None)
+        if chosen is None:
+            return
+        path = clean_path(chosen)
+        if path is None:
+            self._notify("캘린더 구역", "그 파일은 쓸 수 없습니다. 전체 경로가 있는 파일을 골라 주세요.", warning=True)
+            return
+        rects, prim = self._screen_rects()
+        z = Zone(id=new_zone_id(zz.id for zz in self.zones), name=DEFAULT_CALENDAR_NAME, kind=KIND_CALENDAR,
+                 calendar_file=path, width=CALENDAR_WIDTH, height=CALENDAR_HEIGHT)
+        r = self._free_spot(z.width, z.height, rects, prim)
+        z.x, z.y = r.x, r.y
+
+        def mutate(s: Settings) -> None:
+            s.zones.append(z.copy())
+
+        self._update(mutate)
+        log.info("calendar zone %s added for %s", z.id, path)
+        self._notify("캘린더 구역을 만들었습니다", NOTE_CALENDAR)
+
+    def choose_calendar_file(self, zid: str) -> None:
+        z = find_zone(self.zones, zid)
+        if z is None or not z.is_calendar:
+            return
+        chosen = self._ask_calendar_file(z.calendar_file)
+        if chosen is None:
+            return
+        path = clean_path(chosen)
+        if path is None:
+            return
+
+        def mutate(s: Settings) -> None:
+            zz = find_zone(s.zones, zid)
+            if zz is not None:
+                zz.calendar_file = path
+
+        self._update(mutate)
+        log.info("calendar zone %s now reads %s", zid, path)
+        self.cal_io.poll(path, force=True)
+
     def add_items(self, zid: str, paths: list[str]) -> None:
         results: list[AddResult] = []
 
@@ -303,7 +415,8 @@ class ZoneManager(QObject):
         z = find_zone(self.zones, zid)
         if z is None:
             return
-        if not self._confirm_delete(z.name, len(z.items)):
+        if not (self._confirm_delete(z.name, 0, calendar=True) if z.is_calendar
+                else self._confirm_delete(z.name, len(z.items))):
             return
 
         def mutate(s: Settings) -> None:
@@ -374,6 +487,54 @@ class ZoneManager(QObject):
             if state is not None and state[0] is False:
                 self.io.check([path], force_icon=True)  # it is back: no longer faded
 
+    # ------------------------------------------------------------------ calendars
+
+    def _apply_calendar(self, w: CalendarWidget, z: Zone) -> None:
+        if not z.calendar_file:
+            w.set_source(None, None, STATUS_NO_PATH)
+            return
+        k = path_key(z.calendar_file)
+        if k in self._calendars:
+            data, status = self._calendars[k]
+            w.set_source(z.calendar_file, data, status)
+        else:
+            w.set_source(z.calendar_file, None, STATUS_LOADING)  # read right away; shown in a moment
+            self.cal_io.poll(z.calendar_file)
+
+    def _poll_calendars(self) -> None:
+        for p in {z.calendar_file for z in self.zones if z.is_calendar and z.calendar_file}:
+            self.cal_io.poll(p)
+
+    def _tick_calendars(self) -> None:
+        for w in self.widgets.values():
+            if isinstance(w, CalendarWidget):
+                w.tick()
+
+    def _on_calendar_loaded(self, path: str, result: object) -> None:
+        k = path_key(path)
+        old_data, old_status = self._calendars.get(k, (None, ""))
+        if isinstance(result, CalendarData):
+            new = (result, "")
+            log.info("calendar file read: %d events%s (%s)", len(result.events),
+                     f", {result.skipped} entries skipped" if result.skipped else "", path)
+        elif isinstance(result, Problem):
+            if result.transient and k in self._calendars:
+                log.info("calendar file busy (%s), reading again shortly: %s", result.detail, path)
+                return
+            status = STATUS_MISSING if result.missing else STATUS_BROKEN
+            new = (old_data, status)  # the last good contents stay, with a quiet note
+            if status != old_status or k not in self._calendars:
+                log.info("calendar file %s: %s%s", path, "missing" if result.missing else "unusable",
+                         f" ({result.detail})" if result.detail else "")
+        else:
+            return
+        self._calendars[k] = new
+        for z in self.zones:
+            if z.is_calendar and z.calendar_file and path_key(z.calendar_file) == k:
+                w = self.widgets.get(z.id)
+                if isinstance(w, CalendarWidget):
+                    w.set_source(z.calendar_file, new[0], new[1])
+
     def _recheck_all(self) -> None:
         paths = [p for z in self.zones for p in z.items]
         if paths:
@@ -382,6 +543,12 @@ class ZoneManager(QObject):
     def diagnostics(self) -> str:
         lines = [f"zones: {len(self.zones)}"]
         for z in self.zones:
+            if z.is_calendar:
+                data, status = self._calendars.get(path_key(z.calendar_file or ""), (None, ""))
+                lines.append(f"  {z.id} {z.name!r}: calendar, {len(data.events) if data else 0} events"
+                             f"{' (' + status + ')' if status else ''}, "
+                             f"collapsed={z.collapsed} at ({z.x}, {z.y}) {z.width}x{z.height}")
+                continue
             missing = sum(1 for p in z.items if (self._states.get(path_key(p)) or (True,))[0] is False)  # noqa: E501
             lines.append(f"  {z.id} {z.name!r}: {len(z.items)} items ({missing} missing), "
                          f"collapsed={z.collapsed} at ({z.x}, {z.y}) {z.width}x{z.height}")

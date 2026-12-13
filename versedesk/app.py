@@ -157,6 +157,7 @@ class VerseDeskApp(QObject):
             parent=self,
         )
         self.tray.add_zone_requested.connect(self._add_zone)
+        self.tray.add_calendar_requested.connect(self._add_calendar)
 
         # a fixed place for new Explorer windows (off unless the user switches it on)
         self.explorer = ExplorerPlacer(
@@ -633,6 +634,10 @@ class VerseDeskApp(QObject):
     @safe
     def _add_zone(self) -> None:
         self.zones.add_zone()
+
+    @safe
+    def _add_calendar(self) -> None:
+        self.zones.add_calendar()
 
     @safe
     def set_autostart(self, on: bool) -> None:

@@ -13,6 +13,7 @@ log = logging.getLogger("versedesk.ui.tray")
 TEXT_EDIT_ON = "배치 편집 켜기"
 TEXT_EDIT_OFF = "배치 편집 끄기 (위치 저장됨)"
 TEXT_ADD_ZONE = "새 구역 추가"
+TEXT_ADD_CALENDAR = "새 캘린더 구역 추가…"
 TEXT_ADD_ZONE_LATER = "새 구역 추가 (다음 단계에서 제공)"
 TEXT_AUTOSTART = "Windows 시작 시 자동 실행"
 TEXT_AUTOSTART_DEV = "Windows 시작 시 자동 실행 (exe에서만 가능)"
@@ -25,6 +26,7 @@ TEXT_QUIT = "종료"
 class TrayController(QObject):
     edit_mode_toggled = Signal(bool)
     add_zone_requested = Signal()
+    add_calendar_requested = Signal()
     autostart_toggled = Signal(bool)
     open_folder_requested = Signal()
     edit_verses_requested = Signal()
@@ -45,6 +47,11 @@ class TrayController(QObject):
         self.act_zone.setEnabled(zones_available)
         self.act_zone.triggered.connect(self.add_zone_requested.emit)
         self.menu.addAction(self.act_zone)
+
+        self.act_calendar = QAction(TEXT_ADD_CALENDAR, self.menu)
+        self.act_calendar.setEnabled(zones_available)
+        self.act_calendar.triggered.connect(self.add_calendar_requested.emit)
+        self.menu.addAction(self.act_calendar)
 
         self.act_verses = QAction(TEXT_EDIT_VERSES, self.menu)
         self.act_verses.triggered.connect(self.edit_verses_requested.emit)

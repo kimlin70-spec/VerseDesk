@@ -14,6 +14,7 @@ a = Analysis(
         ("versedesk/data/verses.json", "versedesk/data"),
         ("versedesk/data/bsb.txt.xz", "versedesk/data"),  # the whole BSB, for the verse list editor
         ("versedesk/data/psalm_titles.json", "versedesk/data"),
+        ("versedesk/data/holidays.json", "versedesk/data"),  # Korean / Malagasy holidays (calendar zone)
     ],
     hiddenimports=["lzma", "_lzma"],  # imported by versedesk.bible (loaded only when the editor opens)
     hookspath=[],

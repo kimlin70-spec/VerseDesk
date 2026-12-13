@@ -258,7 +258,7 @@ class ZoneWidget(DesktopWidget):
             p.restore()
             p.setFont(self._title_font)
             fm = QFontMetrics(self._title_font)
-            suffix = f" ({len(self._items)})"  # the count is always shown; only the name is shortened
+            suffix = self._title_suffix()  # always shown; only the name is shortened
             text_w = self.width() - TITLE_H - 12
             name_w = max(0, text_w - fm.horizontalAdvance(suffix))
             label = fm.elidedText(self._name, Qt.TextElideMode.ElideRight, name_w) + suffix
@@ -270,17 +270,7 @@ class ZoneWidget(DesktopWidget):
             if not self._collapsed:
                 p.save()
                 p.setClipRect(QRect(0, TITLE_H, self.width(), self.height() - TITLE_H))
-                if self._items:
-                    for i, item in enumerate(self._items):
-                        r = self.cell_rect(i)
-                        if r.bottom() < TITLE_H or r.top() > self.height():
-                            continue
-                        self._paint_item(p, item, r, hovered=(i == self._hover))
-                else:
-                    p.setFont(self._item_font)
-                    p.setPen(QColor(255, 255, 255, 170))
-                    p.drawText(QRect(PAD, TITLE_H, self.width() - 2 * PAD, self.height() - TITLE_H),
-                               int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), EMPTY_HINT)
+                self._paint_body(p)
                 p.restore()
 
             if self._edit:
@@ -294,6 +284,25 @@ class ZoneWidget(DesktopWidget):
                         p.drawLine(g.right() - k, g.bottom() - 2, g.right() - 2, g.bottom() - k)
         finally:
             p.end()
+
+    def _title_suffix(self) -> str:
+        return f" ({len(self._items)})"
+
+    def _title_tip(self) -> str:
+        return f"{self._name} — 항목 {len(self._items)}개"
+
+    def _paint_body(self, p: QPainter) -> None:
+        if self._items:
+            for i, item in enumerate(self._items):
+                r = self.cell_rect(i)
+                if r.bottom() < TITLE_H or r.top() > self.height():
+                    continue
+                self._paint_item(p, item, r, hovered=(i == self._hover))
+        else:
+            p.setFont(self._item_font)
+            p.setPen(QColor(255, 255, 255, 170))
+            p.drawText(QRect(PAD, TITLE_H, self.width() - 2 * PAD, self.height() - TITLE_H),
+                       int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), EMPTY_HINT)
 
     def _paint_chevron(self, p: QPainter, r: QRect) -> None:
         c = r.center()
@@ -340,7 +349,7 @@ class ZoneWidget(DesktopWidget):
             elif self.collapse_button_rect().contains(pos):
                 QToolTip.showText(e.globalPos(), TIP_EXPAND if self._collapsed else TIP_COLLAPSE, self)
             elif pos.y() < TITLE_H:
-                QToolTip.showText(e.globalPos(), f"{self._name} — 항목 {len(self._items)}개", self)
+                QToolTip.showText(e.globalPos(), self._title_tip(), self)
             else:
                 QToolTip.hideText()
             return True
