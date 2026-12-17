@@ -38,6 +38,8 @@ PREVIOUS_LIST_NAME = "verses.previous.json"  # the list as it was before the las
 RETRY_SIG = (-1, -1)  # "read verses.json again at the next poll" (never a real signature, never None)
 SCREEN_DEBOUNCE_MS = 600
 SCREEN_RECHECK_MS = 4000  # second look after a screen change (Windows may still be moving windows)
+LAYOUT_GUARD_MS = 10_000  # boxes moved or resized by Windows without a reported screen change go back
+MAX_GUARD_LOGS = 20  # lines per run, in case something keeps pushing a box away
 STRAY_CLICK_LOG_INTERVAL_S = 10.0
 DEFAULT_MARGIN_X = 40
 DEFAULT_MARGIN_Y = 40
@@ -183,6 +185,10 @@ class VerseDeskApp(QObject):
         self._screen_recheck.setSingleShot(True)
         self._screen_recheck.setInterval(SCREEN_RECHECK_MS)
         self._screen_recheck.timeout.connect(self._recheck_positions)
+        self._guard = QTimer(self)
+        self._guard.setInterval(LAYOUT_GUARD_MS)
+        self._guard.timeout.connect(self._guard_layout)
+        self._guard_logs = 0
         self._watched_screens: set[int] = set()
 
         for problem in load_result.warnings:
@@ -225,6 +231,7 @@ class VerseDeskApp(QObject):
 
         self.rotation.start()
         self._poll.start()
+        self._guard.start()
         self._connect_screens()
 
         if self.first_run:
@@ -604,6 +611,31 @@ class VerseDeskApp(QObject):
         if moved:
             log.info("after the screen change, put back where they belong: %s", "; ".join(moved))
             self.layer.request_sync()
+
+    @safe
+    def _guard_layout(self) -> None:
+        """Every few seconds: is every box still where it belongs and at its own size?  The
+        user saw boxes moved and shrunk with no screen change in the log (restarting fixed it):
+        Windows had moved / rescaled the windows by itself.  Put them back, and say so."""
+        if (self._quitting or self.edit_mode or self._screen_timer.isActive()
+                or self._screen_recheck.isActive()):
+            return  # the user is placing boxes, or a screen change is being handled
+        moved = self.zones.reposition(tolerance=1)
+        w = self.verse_widget
+        vs = self.store.settings.verse
+        if not vs.has_custom_position or abs(w.x() - vs.x) > 1 or abs(w.y() - vs.y) > 1:
+            was = self._position_verse()
+            if was is not None:
+                moved.append(f"verse from {was} to ({w.x()}, {w.y()})")
+        if not moved:
+            return
+        self.layer.request_sync()
+        self._guard_logs += 1
+        if self._guard_logs <= MAX_GUARD_LOGS:
+            log.warning("boxes were out of place with no screen change reported; put back: %s\n%s",
+                        "; ".join(moved), "\n".join(self._screen_lines()))
+            if self._guard_logs == MAX_GUARD_LOGS:
+                log.warning("(further corrections of this kind are not logged in this run)")
 
     @safe
     def _on_show_desktop_storm(self) -> None:

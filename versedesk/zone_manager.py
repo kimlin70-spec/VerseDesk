@@ -38,6 +38,8 @@ from versedesk.zones import (
     DEFAULT_CALENDAR_NAME,
     KIND_CALENDAR,
     MAX_ITEMS,
+    MIN_HEIGHT,
+    MIN_WIDTH,
     MAX_ZONES,
     AddResult,
     Zone,
@@ -228,15 +230,21 @@ class ZoneManager(QObject):
         if unknown:
             self.io.check(unknown, force_icon=True)
 
-    def _position(self, w: ZoneWidget, z: Zone, index: int) -> tuple[int, int] | None:
-        """Put the box where it belongs; returns where it was if it had to be moved."""
+    def _position(self, w: ZoneWidget, z: Zone, index: int, tolerance: int = 0) -> str | None:
+        """Put the box where it belongs, at its own size; returns what was wrong (or None).
+        Windows sometimes moves and rescales windows by itself (another monitor, another
+        scale), so the size is checked too."""
+        changes = []
+        size = (max(MIN_WIDTH, z.width), TITLE_H if z.collapsed else max(MIN_HEIGHT, z.height))
+        if abs(w.width() - size[0]) > tolerance or abs(w.height() - size[1]) > tolerance:
+            changes.append(f"size {w.width()}x{w.height()} -> {size[0]}x{size[1]}")
+            w.setFixedSize(*size)
         rects, prim = self._screen_rects()
         r = self.shown_rect(z, rects, prim) if z.has_position else self._default_rect(z.width, z.height, index, prim)
-        was = (w.x(), w.y())
-        if was != (r.x, r.y):
+        if abs(w.x() - r.x) > tolerance or abs(w.y() - r.y) > tolerance:
+            changes.append(f"from ({w.x()}, {w.y()}) to ({r.x}, {r.y})")
             w.move(r.x, r.y)
-            return was
-        return None
+        return ", ".join(changes) or None
 
     @staticmethod
     def shown_rect(z: Zone, rects: list[Rect], prim: Rect) -> Rect:
@@ -276,16 +284,16 @@ class ZoneManager(QObject):
                 return r
         return self._default_rect(width, height, len(self.zones), prim)
 
-    def reposition(self) -> list[str]:
+    def reposition(self, tolerance: int = 0) -> list[str]:
         """Screens changed: keep every zone on a screen (the saved positions stay as they are).
-        Returns a line for each zone that was not where it belongs."""
+        Returns a line for each zone that was not where it belongs (or not its own size)."""
         moved = []
         for index, z in enumerate(self.zones):
             w = self.widgets.get(z.id)
             if w is not None:
-                was = self._position(w, z, index)
-                if was is not None:
-                    moved.append(f"zone {z.id} from {was} to ({w.x()}, {w.y()})")
+                what = self._position(w, z, index, tolerance)
+                if what is not None:
+                    moved.append(f"zone {z.id} {z.name!r}: {what}")
                 if not w.isVisible():
                     w.show()
         return moved

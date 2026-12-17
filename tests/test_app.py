@@ -741,9 +741,42 @@ def test_a_second_look_after_a_screen_change_puts_boxes_back(qapp, home, embedde
         app._recheck_positions()
         assert (w.x(), w.y()) == (40, 30)
         line = next(r.getMessage() for r in caplog.records if "put back where they belong" in r.getMessage())
-        assert "zone z1 from (300, 200) to (40, 30)" in line
+        assert "zone z1 'Box': from (300, 200) to (40, 30)" in line
         caplog.clear()
         app._recheck_positions()  # nothing out of place: nothing logged
         assert not any("put back" in r.getMessage() for r in caplog.records)
+    finally:
+        shutdown(app)
+
+
+def test_the_layout_guard_puts_moved_and_shrunk_boxes_back(qapp, home, embedded, caplog):
+    """Seen on the user's PC (12-17): boxes moved and smaller, the calendar's list squeezed
+    away, with no screen change reported; restarting put them right. The guard does that by
+    itself every few seconds, but never while the user is placing boxes (배치 편집)."""
+    caplog.set_level(logging.INFO, logger="versedesk.app")
+    app, _ = make_app(qapp, home, embedded, at(8))
+    try:
+        from versedesk.zones import Zone
+
+        app.store.update(lambda s: s.zones.append(Zone(id="z1", name="Box", x=40, y=30, width=352, height=404)))
+        app.zones.sync_from_settings()
+        w = app.zones.widgets["z1"]
+        assert app._guard.isActive()
+        app._guard_layout()
+        assert not any("out of place" in r.getMessage() for r in caplog.records)  # all fine: quiet
+
+        w.setFixedSize(225, 370)
+        w.move(250, 0)
+        app.set_edit_mode(True)
+        app._guard_layout()
+        assert (w.x(), w.y()) == (250, 0)  # the user may be dragging it: hands off
+        app.set_edit_mode(False)
+        w.setFixedSize(225, 370)  # (leaving edit mode does not touch it either)
+        w.move(250, 0)
+        app._guard_layout()
+        assert (w.x(), w.y(), w.width(), w.height()) == (40, 30, 352, 404)
+        line = next(r.getMessage() for r in caplog.records if "out of place" in r.getMessage())
+        assert "size 225x370 -> 352x404" in line and "from (250, 0) to (40, 30)" in line and "screens (" in line
+        assert app.store.settings.zones[0].x == 40  # the saved place was never touched
     finally:
         shutdown(app)

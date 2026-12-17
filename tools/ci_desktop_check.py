@@ -756,6 +756,17 @@ def check_calendar(exe: Path, appdata: Path, report: Path) -> None:
         clear_area(cal)
         print_crop("calendar-start", cal)
 
+        # Another program (here: this checker) moves and shrinks the box, as Windows did on the
+        # user's PC; the app's layout guard puts it back by itself within a few seconds.
+        home = api.window_rect(cal)
+        api.SetWindowPos(cal, 0, home[0] + 180, home[1] + 40, (home[2] - home[0]) * 3 // 4,
+                         (home[3] - home[1]) * 3 // 4, api.SWP_NOZORDER | api.SWP_NOACTIVATE)
+        moved = api.window_rect(cal)
+        back = wait_for(lambda: api.window_rect(cal) == home, 25)
+        expect("calendar: a box moved and shrunk from outside is put back by itself", bool(back),
+               f"home {home}, pushed to {moved}, now {api.window_rect(cal)}")
+        expect("calendar: ... and log.txt says so", logged("out of place with no screen change reported"))
+
         time.sleep(1.1)  # a different modification time
         write([ev("CI 내 일정", 1, True), ev("CI 참고 일정", 2, False), ev("CI 새 일정", 26, True)])
         written = schedule.read_bytes()

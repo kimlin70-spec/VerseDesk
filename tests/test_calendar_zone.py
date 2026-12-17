@@ -7,7 +7,7 @@ import time
 from datetime import date, datetime
 
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, Signal
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QFontMetrics, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from versedesk.calendar_data import CalendarData, Holidays, parse_calendar
@@ -281,3 +281,19 @@ def test_a_file_caught_half_written_is_read_again(tmp_path, monkeypatch):
     sig, result = read_file(str(f))
     assert sig is None and isinstance(result, Problem) and result.transient
 
+
+
+def test_a_squeezed_calendar_still_shows_the_next_event(qapp):
+    events = [{"title": f"일정 {i}", "start": f"2026-12-{14 + i // 5:02d}T{8 + i % 5:02d}:00:00"} for i in range(27)]
+    data = parse_calendar(json.dumps({"events": events}).encode())
+    w = CalendarWidget("c", Holidays(), clock=lambda: datetime(2026, 12, 13, 10, 0))
+    w.set_zone("캘린더", [], False, 300, 440)
+    w.set_source("/x.json", data, "")
+    w.grab()
+    line_h = QFontMetrics(w._small).height() + 3
+    # squeezed so the list has room for two lines (what the user's box looked like): the old
+    # code showed only "… 외 27개"
+    w.set_zone("캘린더", [], False, 300, w._agenda_top() + 2 * line_h + 8)
+    w.grab()
+    shown = [e for _r, e, _t in w._lines if e is not None]
+    assert [e.title for e in shown] == ["일정 0"]

@@ -281,7 +281,9 @@ class CalendarWidget(ZoneWidget):
             shown = rows[:max(0, capacity - 1)]
             while shown and shown[-1][0] == "day":
                 shown.pop()  # no heading without anything under it
-            hidden = sum(1 for kind, _ in rows[len(shown):] if kind == "event")
+            if not shown and capacity >= 2:
+                shown = [next(row for row in rows if row[0] == "event")]  # a small box: at least the next event
+            hidden = sum(1 for kind, _ in rows if kind == "event") - sum(1 for kind, _ in shown if kind == "event")
             rows = shown
         y = top
         time_w = fm.horizontalAdvance("00:00") + 8
